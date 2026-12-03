@@ -42,6 +42,55 @@ __global__ void k_elasticStress(CuField stressTensor,
   }
 }
 
+// Orthotropic stiffness (crystal axes along x, y, z): nine constants in Voigt
+// notation, with 4 = yz, 5 = xz, 6 = xy. Cubic and hexagonal are special cases.
+// Strain is tensor strain (xx, yy, zz, xy, xz, yz), so the shear stresses carry 2.
+__global__ void k_orthotropicStress(CuField stressTensor,
+                                    const CuField strain,
+                                    const CuParameter C11, const CuParameter C22, const CuParameter C33,
+                                    const CuParameter C12, const CuParameter C13, const CuParameter C23,
+                                    const CuParameter C44, const CuParameter C55, const CuParameter C66) {
+  const int idx = blockIdx.x * blockDim.x + threadIdx.x;
+  const CuSystem system = stressTensor.system;
+  if (!system.inGeometry(idx)) {
+    if (system.grid.cellInGrid(idx)) {
+      for (int i = 0; i < stressTensor.ncomp; i++)
+        stressTensor.setValueInCell(idx, i, 0);
+    }
+    return;
+  }
+  const real exx = strain.valueAt(idx, 0), eyy = strain.valueAt(idx, 1), ezz = strain.valueAt(idx, 2);
+  const real c12 = C12.valueAt(idx), c13 = C13.valueAt(idx), c23 = C23.valueAt(idx);
+  stressTensor.setValueInCell(idx, 0, C11.valueAt(idx) * exx + c12 * eyy + c13 * ezz);
+  stressTensor.setValueInCell(idx, 1, c12 * exx + C22.valueAt(idx) * eyy + c23 * ezz);
+  stressTensor.setValueInCell(idx, 2, c13 * exx + c23 * eyy + C33.valueAt(idx) * ezz);
+  stressTensor.setValueInCell(idx, 3, 2 * C66.valueAt(idx) * strain.valueAt(idx, 3));  // xy
+  stressTensor.setValueInCell(idx, 4, 2 * C55.valueAt(idx) * strain.valueAt(idx, 4));  // xz
+  stressTensor.setValueInCell(idx, 5, 2 * C44.valueAt(idx) * strain.valueAt(idx, 5));  // yz
+}
+
+bool orthotropicStiffness(const Magnet* magnet) {
+  return !(magnet->C22.assuredZero() && magnet->C33.assuredZero() && magnet->C13.assuredZero() &&
+           magnet->C23.assuredZero() && magnet->C55.assuredZero() && magnet->C66.assuredZero());
+}
+
+// An orthotropic constant left at zero takes its cubic value.
+static CuParameter orCubic(const Parameter& value, const Parameter& cubic) {
+  return value.assuredZero() ? cubic.cu() : value.cu();
+}
+
+// Stiffness-tensor stress C:x of a strain-like field x (strain or strain rate).
+static void launchStiffness(const Magnet* magnet, int ncells, CuField out, CuField x) {
+  if (orthotropicStiffness(magnet)) {
+    cudaLaunch(ncells, k_orthotropicStress, out, x,
+               magnet->C11.cu(), orCubic(magnet->C22, magnet->C11), orCubic(magnet->C33, magnet->C11),
+               magnet->C12.cu(), orCubic(magnet->C13, magnet->C12), orCubic(magnet->C23, magnet->C12),
+               magnet->C44.cu(), orCubic(magnet->C55, magnet->C44), orCubic(magnet->C66, magnet->C44));
+  } else {
+    cudaLaunch(ncells, k_elasticStress, out, x, magnet->C11.cu(), magnet->C12.cu(), magnet->C44.cu());
+  }
+}
+
 Field evalElasticStress(const Magnet* magnet) {
   Field stressTensor(magnet->system(), 6);
   if (elasticityAssuredZero(magnet)) {
@@ -49,13 +98,8 @@ Field evalElasticStress(const Magnet* magnet) {
     return stressTensor;
   }
 
-  int ncells = stressTensor.grid().ncells();
   Field strain = evalStrainTensor(magnet);
-  CuParameter C11 = magnet->C11.cu();
-  CuParameter C12 = magnet->C12.cu();
-  CuParameter C44 = magnet->C44.cu();
-
-  cudaLaunch(ncells, k_elasticStress, stressTensor.cu(), strain.cu(), C11, C12, C44);
+  launchStiffness(magnet, stressTensor.grid().ncells(), stressTensor.cu(), strain.cu());
   return stressTensor;
 }
 
@@ -116,13 +160,10 @@ Field evalViscousStress(const Magnet* magnet) {
     cudaLaunch(ncells, k_elasticStress, stressTensor.cu(), strainRate.cu(), eta11, eta12, eta44);
 
   } else {  // or use stiffness tensor multiplied by rayleigh damping stiffness coefficient
-    CuParameter C11 = magnet->C11.cu();
-    CuParameter C12 = magnet->C12.cu();
-    CuParameter C44 = magnet->C44.cu();
     CuField stressCu = stressTensor.cu();
 
-    // same mathematics
-    cudaLaunch(ncells, k_elasticStress, stressCu, strainRate.cu(), C11, C12, C44);
+    // same mathematics, so stiffness damping follows an orthotropic tensor too
+    launchStiffness(magnet, ncells, stressCu, strainRate.cu());
 
     // use linearity, multiply at the end
     CuParameter coeff = magnet->stiffnessDamping.cu();

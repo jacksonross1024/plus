@@ -78,6 +78,18 @@ void wrap_ferromagnet(py::module& m) {
       .def_readonly("poisson_system", &Ferromagnet::poissonSystem)
       .def_readonly("B1", &Ferromagnet::B1)
       .def_readonly("B2", &Ferromagnet::B2)
+      .def_readonly("Bxx_mx", &Ferromagnet::Bxx_mx)
+      .def_readonly("Bxx_my", &Ferromagnet::Bxx_my)
+      .def_readonly("Bxx_mz", &Ferromagnet::Bxx_mz)
+      .def_readonly("Byy_mx", &Ferromagnet::Byy_mx)
+      .def_readonly("Byy_my", &Ferromagnet::Byy_my)
+      .def_readonly("Byy_mz", &Ferromagnet::Byy_mz)
+      .def_readonly("Bzz_mx", &Ferromagnet::Bzz_mx)
+      .def_readonly("Bzz_my", &Ferromagnet::Bzz_my)
+      .def_readonly("Bzz_mz", &Ferromagnet::Bzz_mz)
+      .def_readonly("Bs_xy", &Ferromagnet::Bs_xy)
+      .def_readonly("Bs_xz", &Ferromagnet::Bs_xz)
+      .def_readonly("Bs_yz", &Ferromagnet::Bs_yz)
       
       .def("minimize", &Ferromagnet::minimize, py::arg("tol"), py::arg("nsamples"))
       .def("relax", &Ferromagnet::relax, py::arg("tol"));

@@ -7,22 +7,11 @@
 #include "parameter.hpp"
 
 
-__global__ void k_magnetoelasticForce(CuField fField,
-                                      const CuField m,
-                                      const CuParameter B1,
-                                      const CuParameter B2,
-                                      const real3 w,  // w = 1/cellsize
-                                      const Grid mastergrid) {
-  const int idx = blockIdx.x * blockDim.x + threadIdx.x;
-  const CuSystem system = fField.system;
-  const Grid grid = system.grid;
-  // When outside the geometry, set to zero and return early
-  if (!system.inGeometry(idx)) {
-    if (grid.cellInGrid(idx)) {
-      fField.setVectorInCell(idx, real3{0, 0, 0});
-    }
-    return;
-  }
+// d[i][c] = ∂_i m_c with the stencils of the cubic kernel (general-symmetry patch:
+// shared by the cubic and the general force kernels).
+__device__ inline void magnetizationDerivatives(const CuField& m, const CuSystem& system, const Grid& grid,
+                                                const Grid& mastergrid, const real3 w, int idx,
+                                                real der[3][3]) {
   const real ws[3] = {w.x, w.y, w.z};
   const int3 im2_arr[3] = {int3{-2, 0, 0}, int3{0,-2, 0}, int3{0, 0,-2}};
   const int3 im1_arr[3] = {int3{-1, 0, 0}, int3{0,-1, 0}, int3{0, 0,-1}};
@@ -30,7 +19,6 @@ __global__ void k_magnetoelasticForce(CuField fField,
   const int3 ip2_arr[3] = {int3{ 2, 0, 0}, int3{0, 2, 0}, int3{0, 0, 2}};
   const int3 coo = grid.index2coord(idx);
 
-  real der[3][3] = {{0,0,0}, {0,0,0}, {0,0,0}};  // derivatives ∂i(mj)
   real3 m_0 = m.vectorAt(idx);
 #pragma unroll
   for (int i=0; i<3; i++) {  // i is a {x, y, z} direction
@@ -77,6 +65,27 @@ __global__ void k_magnetoelasticForce(CuField fField,
     der[i][2] = dmdi.z;
   }
 
+}
+
+__global__ void k_magnetoelasticForce(CuField fField,
+                                      const CuField m,
+                                      const CuParameter B1,
+                                      const CuParameter B2,
+                                      const real3 w,  // w = 1/cellsize
+                                      const Grid mastergrid) {
+  const int idx = blockIdx.x * blockDim.x + threadIdx.x;
+  const CuSystem system = fField.system;
+  const Grid grid = system.grid;
+  // When outside the geometry, set to zero and return early
+  if (!system.inGeometry(idx)) {
+    if (grid.cellInGrid(idx)) {
+      fField.setVectorInCell(idx, real3{0, 0, 0});
+    }
+    return;
+  }
+  real der[3][3] = {{0,0,0}, {0,0,0}, {0,0,0}};  // derivatives ∂i(mj)
+  magnetizationDerivatives(m, system, grid, mastergrid, w, idx, der);
+
   real m_here[3] = {m.valueAt(idx, 0), m.valueAt(idx, 1), m.valueAt(idx, 2)};
   int ip1, ip2;
 #pragma unroll
@@ -94,6 +103,37 @@ __global__ void k_magnetoelasticForce(CuField fField,
 }
 
 
+// f_i = d_j sigma^me_ij with sigma^me_ii = sum_k B<ii>_m<k> m_k^2 and sigma^me_ij = Bs_ij m_i m_j:
+// f_i = 2 sum_k B<ii>_m<k> m_k d_i m_k + sum_{j != i} Bs_ij (m_j d_j m_i + m_i d_j m_j).
+__global__ void k_magnetoelasticForceGeneral(CuField fField, const CuField m,
+                                             const CuMagnetoelasticCoefficients c,
+                                             const real3 w, const Grid mastergrid) {
+  const int idx = blockIdx.x * blockDim.x + threadIdx.x;
+  const CuSystem system = fField.system;
+  const Grid grid = system.grid;
+  if (!system.inGeometry(idx)) {
+    if (grid.cellInGrid(idx)) fField.setVectorInCell(idx, real3{0, 0, 0});
+    return;
+  }
+  real der[3][3] = {{0,0,0}, {0,0,0}, {0,0,0}};
+  magnetizationDerivatives(m, system, grid, mastergrid, w, idx, der);
+  const real mm[3] = {m.valueAt(idx, 0), m.valueAt(idx, 1), m.valueAt(idx, 2)};
+  const real Bn[3][3] = {{c.xx_mx.valueAt(idx), c.xx_my.valueAt(idx), c.xx_mz.valueAt(idx)},
+                         {c.yy_mx.valueAt(idx), c.yy_my.valueAt(idx), c.yy_mz.valueAt(idx)},
+                         {c.zz_mx.valueAt(idx), c.zz_my.valueAt(idx), c.zz_mz.valueAt(idx)}};
+  const real sxy = c.s_xy.valueAt(idx), sxz = c.s_xz.valueAt(idx), syz = c.s_yz.valueAt(idx);
+  const real Bs[3][3] = {{0, sxy, sxz}, {sxy, 0, syz}, {sxz, syz, 0}};
+  for (int i = 0; i < 3; i++) {
+    real f_i = 0;
+    for (int k = 0; k < 3; k++) f_i += 2 * Bn[i][k] * mm[k] * der[i][k];
+    for (int j = 0; j < 3; j++) {
+      if (j == i) continue;
+      f_i += Bs[i][j] * (mm[j] * der[j][i] + mm[i] * der[j][j]);
+    }
+    fField.setValueInCell(idx, i, f_i);
+  }
+}
+
 Field evalMagnetoelasticForce(const Ferromagnet* magnet) {
   Field fField(magnet->system(), 3);
   if (magnetoelasticAssuredZero(magnet)) {
@@ -106,7 +146,10 @@ Field evalMagnetoelasticForce(const Ferromagnet* magnet) {
   CuParameter B2 = magnet->B2.cu();
   real3 w = 1 / magnet->cellsize();
   Grid mastergrid = magnet->world()->mastergrid();
-  cudaLaunch(ncells, k_magnetoelasticForce, fField.cu(), m, B1, B2, w, mastergrid);
+  if (generalMagnetoelastic(magnet))
+    cudaLaunch(ncells, k_magnetoelasticForceGeneral, fField.cu(), m, magnetoelasticCoefficients(magnet), w, mastergrid);
+  else
+    cudaLaunch(ncells, k_magnetoelasticForce, fField.cu(), m, B1, B2, w, mastergrid);
   return fField;
 }
 

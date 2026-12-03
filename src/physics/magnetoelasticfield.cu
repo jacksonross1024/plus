@@ -6,6 +6,39 @@
 #include "parameter.hpp"
 #include "straintensor.hpp"
 
+bool generalMagnetoelastic(const Ferromagnet* magnet) {
+  return !(magnet->Bxx_mx.assuredZero() &&
+           magnet->Bxx_my.assuredZero() &&
+           magnet->Bxx_mz.assuredZero() &&
+           magnet->Byy_mx.assuredZero() &&
+           magnet->Byy_my.assuredZero() &&
+           magnet->Byy_mz.assuredZero() &&
+           magnet->Bzz_mx.assuredZero() &&
+           magnet->Bzz_my.assuredZero() &&
+           magnet->Bzz_mz.assuredZero() &&
+           magnet->Bs_xy.assuredZero() &&
+           magnet->Bs_xz.assuredZero() &&
+           magnet->Bs_yz.assuredZero());
+}
+
+CuMagnetoelasticCoefficients magnetoelasticCoefficients(const Ferromagnet* magnet) {
+  return CuMagnetoelasticCoefficients{magnet->Bxx_mx.cu(), magnet->Bxx_my.cu(), magnet->Bxx_mz.cu(), magnet->Byy_mx.cu(), magnet->Byy_my.cu(), magnet->Byy_mz.cu(), magnet->Bzz_mx.cu(), magnet->Bzz_my.cu(), magnet->Bzz_mz.cu(), magnet->Bs_xy.cu(), magnet->Bs_xz.cu(), magnet->Bs_yz.cu()};
+}
+
+// H_k = -(2/Ms) [ m_k sum_i eps_ii B<ii>_m<k> + sum_{j != k} Bs_kj m_j eps_kj ]
+__device__ inline real3 generalMagnetoelasticField(const CuMagnetoelasticCoefficients& c, int idx, real3 m,
+                                                   real exx, real eyy, real ezz,
+                                                   real exy, real exz, real eyz, real msat) {
+  real hx = m.x * (exx * c.xx_mx.valueAt(idx) + eyy * c.yy_mx.valueAt(idx) + ezz * c.zz_mx.valueAt(idx))
+          + c.s_xy.valueAt(idx) * m.y * exy + c.s_xz.valueAt(idx) * m.z * exz;
+  real hy = m.y * (exx * c.xx_my.valueAt(idx) + eyy * c.yy_my.valueAt(idx) + ezz * c.zz_my.valueAt(idx))
+          + c.s_xy.valueAt(idx) * m.x * exy + c.s_yz.valueAt(idx) * m.z * eyz;
+  real hz = m.z * (exx * c.xx_mz.valueAt(idx) + eyy * c.yy_mz.valueAt(idx) + ezz * c.zz_mz.valueAt(idx))
+          + c.s_xz.valueAt(idx) * m.x * exz + c.s_yz.valueAt(idx) * m.y * eyz;
+  const real scale = -2 / msat;
+  return real3{scale * hx, scale * hy, scale * hz};
+}
+
 
 bool magnetoelasticAssuredZero(const Ferromagnet* magnet) {
   // use elastodynamics of host if possible
@@ -23,7 +56,7 @@ bool dynamicMagnetoelasticAssuredZero(const Ferromagnet* magnet) {
   }
 
   return (!enableElastodynamics || magnet->msat.assuredZero() ||
-          (magnet->B1.assuredZero() && magnet->B2.assuredZero()));
+          (magnet->B1.assuredZero() && magnet->B2.assuredZero() && !generalMagnetoelastic(magnet)));
 }
 
 bool rigidMagnetoelasticAssuredZero(const Ferromagnet* magnet) {
@@ -38,7 +71,7 @@ bool rigidMagnetoelasticAssuredZero(const Ferromagnet* magnet) {
   }
 
   return (!appliedStrain || magnet->msat.assuredZero() ||
-          (magnet->B1.assuredZero() && magnet->B2.assuredZero()));
+          (magnet->B1.assuredZero() && magnet->B2.assuredZero() && !generalMagnetoelastic(magnet)));
 }
 
 __global__ void k_dynamicMagnetoelasticField(CuField hField,
@@ -104,6 +137,39 @@ __global__ void k_rigidMagnetoelasticField(CuField hField,
   }
 }
 
+__global__ void k_dynamicMagnetoelasticFieldGeneral(CuField hField, const CuField mField, const CuField strain,
+                                                    const CuMagnetoelasticCoefficients coef,
+                                                    const CuParameter msat) {
+  const int idx = blockIdx.x * blockDim.x + threadIdx.x;
+  const CuSystem system = hField.system;
+  if (!system.inGeometry(idx)) {
+    if (system.grid.cellInGrid(idx)) hField.setVectorInCell(idx, real3{0, 0, 0});
+    return;
+  }
+  hField.setVectorInCell(idx, generalMagnetoelasticField(
+      coef, idx, mField.vectorAt(idx),
+      strain.valueAt(idx, 0), strain.valueAt(idx, 1), strain.valueAt(idx, 2),
+      strain.valueAt(idx, 3), strain.valueAt(idx, 4), strain.valueAt(idx, 5), msat.valueAt(idx)));
+}
+
+// Rigid strain: normStrain = (xx, yy, zz), shearStrain = (xy, xz, yz).
+__global__ void k_rigidMagnetoelasticFieldGeneral(CuField hField, const CuField mField,
+                                                  const CuVectorParameter normStrain,
+                                                  const CuVectorParameter shearStrain,
+                                                  const CuMagnetoelasticCoefficients coef,
+                                                  const CuParameter msat) {
+  const int idx = blockIdx.x * blockDim.x + threadIdx.x;
+  const CuSystem system = hField.system;
+  if (!system.inGeometry(idx)) {
+    if (system.grid.cellInGrid(idx)) hField.setVectorInCell(idx, real3{0, 0, 0});
+    return;
+  }
+  hField.setVectorInCell(idx, generalMagnetoelasticField(
+      coef, idx, mField.vectorAt(idx),
+      normStrain.valueAt(idx, 0), normStrain.valueAt(idx, 1), normStrain.valueAt(idx, 2),
+      shearStrain.valueAt(idx, 0), shearStrain.valueAt(idx, 1), shearStrain.valueAt(idx, 2), msat.valueAt(idx)));
+}
+
 Field evalMagnetoelasticField(const Ferromagnet* magnet) {
   Field hField(magnet->system(), 3);
   if (magnetoelasticAssuredZero(magnet)) {
@@ -116,20 +182,29 @@ Field evalMagnetoelasticField(const Ferromagnet* magnet) {
   CuParameter B1 = magnet->B1.cu();
   CuParameter B2 = magnet->B2.cu();
   CuParameter msat = magnet->msat.cu();
+  const bool general = generalMagnetoelastic(magnet);
 
   if (!rigidMagnetoelasticAssuredZero(magnet)) {  // maybe use rigid strain
     if (magnet->isSublattice()) {  // use strain from host
       CuVectorParameter normStrain = magnet->hostMagnet()->rigidNormStrain.cu();
       CuVectorParameter shearStrain = magnet->hostMagnet()->rigidShearStrain.cu();
 
-      cudaLaunch(ncells, k_rigidMagnetoelasticField, hField.cu(), mField,
-                normStrain, shearStrain, B1, B2, msat);
+      if (general)
+        cudaLaunch(ncells, k_rigidMagnetoelasticFieldGeneral, hField.cu(), mField,
+                   normStrain, shearStrain, magnetoelasticCoefficients(magnet), msat);
+      else
+        cudaLaunch(ncells, k_rigidMagnetoelasticField, hField.cu(), mField,
+                  normStrain, shearStrain, B1, B2, msat);
     } else {  // independent magnet
       CuVectorParameter normStrain = magnet->rigidNormStrain.cu();
       CuVectorParameter shearStrain = magnet->rigidShearStrain.cu();
 
-      cudaLaunch(ncells, k_rigidMagnetoelasticField, hField.cu(), mField,
-                normStrain, shearStrain, B1, B2, msat);
+      if (general)
+        cudaLaunch(ncells, k_rigidMagnetoelasticFieldGeneral, hField.cu(), mField,
+                   normStrain, shearStrain, magnetoelasticCoefficients(magnet), msat);
+      else
+        cudaLaunch(ncells, k_rigidMagnetoelasticField, hField.cu(), mField,
+                  normStrain, shearStrain, B1, B2, msat);
     }
 
     return hField;
@@ -143,8 +218,12 @@ Field evalMagnetoelasticField(const Ferromagnet* magnet) {
     strain = evalStrainTensor(magnet);
   }
 
-  cudaLaunch(ncells, k_dynamicMagnetoelasticField, hField.cu(), mField,
-            strain.cu(), B1, B2, msat);
+  if (general)
+    cudaLaunch(ncells, k_dynamicMagnetoelasticFieldGeneral, hField.cu(), mField,
+               strain.cu(), magnetoelasticCoefficients(magnet), msat);
+  else
+    cudaLaunch(ncells, k_dynamicMagnetoelasticField, hField.cu(), mField,
+              strain.cu(), B1, B2, msat);
   return hField;
 }
 

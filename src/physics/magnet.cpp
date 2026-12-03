@@ -28,6 +28,12 @@ Magnet::Magnet(std::shared_ptr<System> system_ptr,
       C11(system(), 0.0, name + ":C11", "N/m2"),
       C12(system(), 0.0, name + ":C12", "N/m2"),
       C44(system(), 0.0, name + ":C44", "N/m2"),
+      C22(system(), 0.0, name + ":C22", "N/m2"),
+      C33(system(), 0.0, name + ":C33", "N/m2"),
+      C13(system(), 0.0, name + ":C13", "N/m2"),
+      C23(system(), 0.0, name + ":C23", "N/m2"),
+      C55(system(), 0.0, name + ":C55", "N/m2"),
+      C66(system(), 0.0, name + ":C66", "N/m2"),
       eta(system(), 0.0, name + ":eta", "kg/m3s"),
       // Damping ratio of 5% at 1 THz
       stiffnessDamping(system(), 5e-14 / 3.1415926535897931, name + ":stiffness_damping", "s"),
@@ -59,6 +65,7 @@ Magnet::Magnet(Magnet&& other) noexcept
       
       externalBodyForce(other.externalBodyForce),
       C11(other.C11), C12(other.C12), C44(other.C44),
+      C22(other.C22), C33(other.C33), C13(other.C13), C23(other.C23), C55(other.C55), C66(other.C66),
       eta(other.eta), eta11(other.eta11), eta12(other.eta12), eta44(other.eta44),
       stiffnessDamping(other.stiffnessDamping),
       rho(other.rho),
@@ -83,6 +90,12 @@ Magnet& Magnet::operator=(Magnet&& other) noexcept {
         C11 = other.C11;
         C12 = other.C12;
         C44 = other.C44;
+        C22 = other.C22;
+        C33 = other.C33;
+        C13 = other.C13;
+        C23 = other.C23;
+        C55 = other.C55;
+        C66 = other.C66;
         eta = other.eta;
         stiffnessDamping = other.stiffnessDamping;
         eta11 = other.eta11;

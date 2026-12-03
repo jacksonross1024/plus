@@ -86,7 +86,17 @@ class Magnet {
   // stiffness constants; TODO: can this be generalized to a 6x6 tensor?
   Parameter C11;  // C11 = C22 = C33
   Parameter C12;  // C12 = C13 = C23
-  Parameter C44;  // C44 = C55 = C66
+  Parameter C44;  // C44 = C55 = C66 (cubic); the yz shear constant (orthotropic)
+  // Orthotropic stiffness, crystal axes along x, y, z (general-symmetry patch).
+  // All zero (the default): the cubic form above. Any nonzero: the nine-constant
+  // form, where a constant left at zero takes its cubic value
+  // (C22, C33 <- C11; C13, C23 <- C12; C55, C66 <- C44).
+  Parameter C22;
+  Parameter C33;
+  Parameter C13;
+  Parameter C23;
+  Parameter C55;  // xz shear
+  Parameter C66;  // xy shear
 
   Parameter eta;  // Phenomenological elastic damping constant
   Parameter stiffnessDamping;  // eta_ij = stiffnessDamping * Cij

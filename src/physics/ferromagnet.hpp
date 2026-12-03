@@ -108,4 +108,20 @@ class Ferromagnet : public Magnet {
   // Magnetoelasticity
   Parameter B1;  // First magnetoelastic coupling constant
   Parameter B2;  // Second magnetoelastic coupling constant
+  // General magnetoelastic coupling, crystal axes along x, y, z (general-symmetry patch):
+  //   E = sum_i eps_ii sum_k B<ii>_m<k> m_k^2 + 2 sum_{i<j} Bs_<ij> m_i m_j eps_ij.
+  // All zero (the default): the cubic B1, B2 form. Any nonzero: this form, and B1, B2
+  // are not used. Cubic: Bxx_mx = Byy_my = Bzz_mz = B1, Bs_* = B2, the rest zero.
+  Parameter Bxx_mx;
+  Parameter Bxx_my;
+  Parameter Bxx_mz;
+  Parameter Byy_mx;
+  Parameter Byy_my;
+  Parameter Byy_mz;
+  Parameter Bzz_mx;
+  Parameter Bzz_my;
+  Parameter Bzz_mz;
+  Parameter Bs_xy;
+  Parameter Bs_xz;
+  Parameter Bs_yz;
 };
