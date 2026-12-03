@@ -14,6 +14,18 @@ from .traction import BoundaryTraction
 from .variable import Variable
 
 
+def _stiffness_property(name, doc):
+    """Property for one orthotropic stiffness constant (general-symmetry patch)."""
+
+    def getter(self):
+        return Parameter(getattr(self._impl, name))
+
+    def setter(self, value):
+        getattr(self, name).set(value)
+
+    return property(getter, setter, doc=doc)
+
+
 class Magnet(ABC):
     """A Magnet should never be initialized by the user. It contains no physics.
        Use :class:`Ferromagnet` or :class:`Antiferromagnet` instead."""    
@@ -315,6 +327,37 @@ class Magnet(ABC):
     @C44.setter
     def C44(self, value):
         self.C44.set(value)
+
+    # --- orthotropic stiffness (general-symmetry patch) ---
+    # Crystal axes along x, y, z; Voigt 4 = yz, 5 = xz, 6 = xy. All six left at 0 (the
+    # default) keeps the cubic tensor C11, C12, C44. Any nonzero switches the elastic and
+    # Rayleigh stiffness-damping stress to the nine-constant form, where a constant left at 0
+    # takes its cubic value (C22, C33 <- C11; C13, C23 <- C12; C55, C66 <- C44).
+    C22 = _stiffness_property("C22", "Stiffness constant C22 (N/m²); 0 means C11.")
+    C33 = _stiffness_property("C33", "Stiffness constant C33 (N/m²); 0 means C11.")
+    C13 = _stiffness_property("C13", "Stiffness constant C13 (N/m²); 0 means C12.")
+    C23 = _stiffness_property("C23", "Stiffness constant C23 (N/m²); 0 means C12.")
+    C55 = _stiffness_property("C55", "Shear stiffness C55 for xz (N/m²); 0 means C44.")
+    C66 = _stiffness_property("C66", "Shear stiffness C66 for xy (N/m²); 0 means C44.")
+
+    def set_cubic_stiffness(self, C11, C12, C44):
+        """Cubic tensor; clears the orthotropic constants."""
+        self.C11, self.C12, self.C44 = C11, C12, C44
+        for name in ("C22", "C33", "C13", "C23", "C55", "C66"):
+            setattr(self, name, 0.0)
+
+    def set_hexagonal_stiffness(self, C11, C12, C13, C33, C44):
+        """Hexagonal (transversely isotropic) tensor with the c axis along z.
+
+        C66 = (C11 - C12)/2 is set from C11 and C12; C44 = C55 is the out-of-plane shear.
+        """
+        self.set_orthotropic_stiffness(C11, C11, C33, C12, C13, C13, C44, C44, 0.5 * (C11 - C12))
+
+    def set_orthotropic_stiffness(self, C11, C22, C33, C12, C13, C23, C44, C55, C66):
+        """Orthotropic tensor, nine constants in N/m², crystal axes along x, y, z."""
+        values = dict(C11=C11, C22=C22, C33=C33, C12=C12, C13=C13, C23=C23, C44=C44, C55=C55, C66=C66)
+        for name, value in values.items():
+            setattr(self, name, value)
 
     @property
     def eta(self) -> Parameter:

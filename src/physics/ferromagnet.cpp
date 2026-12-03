@@ -66,7 +66,19 @@ Ferromagnet::Ferromagnet(std::shared_ptr<System> system_ptr,
       poissonSystem(this), 
       // magnetoelasticity
       B1(system(), 0.0, name + ":B1", "J/m3"),
-      B2(system(), 0.0, name + ":B1", "J/m3") {
+      B2(system(), 0.0, name + ":B2", "J/m3"),
+      Bxx_mx(system(), 0.0, name + ":Bxx_mx", "J/m3"),
+      Bxx_my(system(), 0.0, name + ":Bxx_my", "J/m3"),
+      Bxx_mz(system(), 0.0, name + ":Bxx_mz", "J/m3"),
+      Byy_mx(system(), 0.0, name + ":Byy_mx", "J/m3"),
+      Byy_my(system(), 0.0, name + ":Byy_my", "J/m3"),
+      Byy_mz(system(), 0.0, name + ":Byy_mz", "J/m3"),
+      Bzz_mx(system(), 0.0, name + ":Bzz_mx", "J/m3"),
+      Bzz_my(system(), 0.0, name + ":Bzz_my", "J/m3"),
+      Bzz_mz(system(), 0.0, name + ":Bzz_mz", "J/m3"),
+      Bs_xy(system(), 0.0, name + ":Bs_xy", "J/m3"),
+      Bs_xz(system(), 0.0, name + ":Bs_xz", "J/m3"),
+      Bs_yz(system(), 0.0, name + ":Bs_yz", "J/m3") {
     {// Initialize random magnetization
     // TODO: this can be done much more efficient somewhere else
     int nvalues = 3 * this->grid().ncells();

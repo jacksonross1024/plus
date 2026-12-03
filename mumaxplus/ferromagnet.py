@@ -17,6 +17,18 @@ import warnings
 # from .world import World  # imported below to avoid circular imports
 
 
+def _me_property(name, doc):
+    """Property for one general magnetoelastic coefficient (general-symmetry patch)."""
+
+    def getter(self):
+        return Parameter(getattr(self._impl, name))
+
+    def setter(self, value):
+        getattr(self, name).set(value)
+
+    return property(getter, setter, doc=doc)
+
+
 class Ferromagnet(Magnet):
     """Create a ferromagnet instance."""
     def __init__(self, world, grid, name="", geometry=None, regions=None):
@@ -792,6 +804,63 @@ class Ferromagnet(Magnet):
             warnings.warn("The second magnetoelastic coupling constant B2"
                           + " is set to a positive value, instead of negative (or zero)."
                           + " Make sure this is intentional!", UserWarning)
+
+    # --- general magnetoelastic coupling (general-symmetry patch) ---
+    # E = sum_i eps_ii sum_k B<ii>_m<k> m_k^2 + 2 sum_{i<j} Bs_<ij> m_i m_j eps_ij  (J/m³),
+    # crystal axes along x, y, z. All twelve left at 0 (the default) keeps B1, B2. Any
+    # nonzero switches the field, the force and the energy to this form, and B1, B2 are
+    # then not used.
+    Bxx_mx = _me_property("Bxx_mx", "Coefficient of eps_xx m_x² (J/m³).")
+    Bxx_my = _me_property("Bxx_my", "Coefficient of eps_xx m_y² (J/m³).")
+    Bxx_mz = _me_property("Bxx_mz", "Coefficient of eps_xx m_z² (J/m³).")
+    Byy_mx = _me_property("Byy_mx", "Coefficient of eps_yy m_x² (J/m³).")
+    Byy_my = _me_property("Byy_my", "Coefficient of eps_yy m_y² (J/m³).")
+    Byy_mz = _me_property("Byy_mz", "Coefficient of eps_yy m_z² (J/m³).")
+    Bzz_mx = _me_property("Bzz_mx", "Coefficient of eps_zz m_x² (J/m³).")
+    Bzz_my = _me_property("Bzz_my", "Coefficient of eps_zz m_y² (J/m³).")
+    Bzz_mz = _me_property("Bzz_mz", "Coefficient of eps_zz m_z² (J/m³).")
+    Bs_xy = _me_property("Bs_xy", "Shear coupling: energy 2 Bs_xy m_x m_y eps_xy (J/m³).")
+    Bs_xz = _me_property("Bs_xz", "Shear coupling: energy 2 Bs_xz m_x m_z eps_xz (J/m³).")
+    Bs_yz = _me_property("Bs_yz", "Shear coupling: energy 2 Bs_yz m_y m_z eps_yz (J/m³).")
+
+    _ME_NORMAL = (("Bxx_mx", "Bxx_my", "Bxx_mz"), ("Byy_mx", "Byy_my", "Byy_mz"), ("Bzz_mx", "Bzz_my", "Bzz_mz"))
+
+    def set_magnetoelastic_general(self, normal, shear):
+        """General coupling. ``normal[i][k]`` multiplies eps_ii m_k² (rows xx, yy, zz;
+        columns m_x², m_y², m_z²); ``shear`` is (Bs_xy, Bs_xz, Bs_yz). J/m³."""
+        for row, names in zip(normal, self._ME_NORMAL):
+            for value, name in zip(row, names):
+                setattr(self, name, value)
+        self.Bs_xy, self.Bs_xz, self.Bs_yz = shear
+
+    def set_magnetoelastic_cubic(self, B1, B2):
+        """The original cubic form: sets B1, B2 and clears the general coefficients."""
+        self.B1, self.B2 = B1, B2
+        self.set_magnetoelastic_general(((0, 0, 0), (0, 0, 0), (0, 0, 0)), (0, 0, 0))
+
+    def set_magnetoelastic_hexagonal(self, b21, b22, b3, b4):
+        """Hexagonal coupling (MAELAS convention, c axis along z), J/m³:
+        E = b21 (m_z² - 1/3)(eps_xx + eps_yy) + b22 (m_z² - 1/3) eps_zz
+            + b3 [ (m_x² - m_y²)(eps_xx - eps_yy)/2 + 2 m_x m_y eps_xy ]
+            + 2 b4 (m_x m_z eps_xz + m_y m_z eps_yz).
+        The -1/3 terms are written with m_x² + m_y² + m_z² = 1, so they become part of the
+        coefficients; the energy, the field and the force are unchanged by that rewrite."""
+        third = 1.0 / 3.0
+        normal = (
+            (0.5 * b3 - third * b21, -0.5 * b3 - third * b21, (1 - third) * b21),
+            (-0.5 * b3 - third * b21, 0.5 * b3 - third * b21, (1 - third) * b21),
+            (-third * b22, -third * b22, (1 - third) * b22),
+        )
+        self.set_magnetoelastic_general(normal, (b3, b4, b4))
+
+    def magnetoelastic_coefficients(self):
+        """(normal 3x3, shear 3) of the general form as uniform values, or None if any is non-uniform."""
+        names = [n for row in self._ME_NORMAL for n in row] + ["Bs_xy", "Bs_xz", "Bs_yz"]
+        params = [getattr(self, n) for n in names]
+        if not all(p.is_uniform for p in params):
+            return None
+        v = [p.uniform_value for p in params]
+        return (tuple(v[0:3]), tuple(v[3:6]), tuple(v[6:9])), tuple(v[9:12])
 
     # ----- POISSON SYSTEM ----------------------
 
